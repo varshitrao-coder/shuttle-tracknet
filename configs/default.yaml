@@ -1,0 +1,59 @@
+# Default configuration (mirrors shuttletrack.config.DEFAULT_CONFIG).
+# Copy this file to start an experiment, or override single values on the
+# command line:  python train.py ... --set train.lr=0.0005
+
+model:
+  seq_len: 3              # consecutive frames per input stack (= heatmaps per output)
+  use_background: true    # append the per-clip median frame (TrackNetV3-style)
+  base_channels: 64       # width of the first encoder stage
+
+data:
+  input_width: 512        # network input size; must be divisible by 8
+  input_height: 288
+  sigma: 2.5              # Gaussian target sigma, pixels at input resolution
+  stride: 1               # step between training windows
+  bg_samples: 30          # frames sampled for the median background
+
+augment:
+  flip_prob: 0.5          # horizontal flip (labels are mirrored too)
+  jitter: 0.2             # brightness/contrast jitter strength
+
+train:
+  epochs: 30
+  batch_size: 8
+  lr: 0.001
+  weight_decay: 0.0
+  loss_gamma: 2.0         # 2.0 = TrackNetV2 weighted BCE, 0.0 = plain BCE
+  pos_weight: 1.0
+  num_workers: 4
+  amp: false              # mixed precision (CUDA only); also enabled by --amp
+  seed: 0
+
+eval:
+  threshold: 0.5          # heatmap binarisation threshold
+  tolerance: 4.0          # max pixel distance (input resolution) for a true positive
+
+postprocess:              # pixels / frame at the ORIGINAL video resolution
+  max_speed: 120.0
+  max_accel: 80.0
+  max_gap: 8              # longest gap (frames) filled by interpolation
+  smooth_window: 3
+  min_segment_len: 3
+
+rally:
+  window: 15              # activity moving-average window (frames)
+  high: 0.6               # hysteresis: start rally
+  low: 0.3                # hysteresis: end rally
+  min_speed: 1.0          # pixels/frame for a visible frame to count as active
+  min_rally_len: 30       # frames
+  merge_gap: 20           # merge rallies separated by <= this many frames
+
+hits:
+  window: 3               # steps averaged before/after a candidate frame
+  min_vy: 2.0             # min |vertical velocity| on both sides (pixels/frame)
+  min_dv: 6.0             # min change in vertical velocity
+  min_separation: 8       # frames between hits
+
+inference:
+  batch_size: 8
+  trail: 15               # trail length (frames) in the overlay video
