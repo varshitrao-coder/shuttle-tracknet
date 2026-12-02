@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.4"]
+eval = ["scipy>=1.10"]   # optional: Hungarian matching in evaluate_rallies.py
 
 [tool.setuptools]
 packages = ["shuttletrack"]

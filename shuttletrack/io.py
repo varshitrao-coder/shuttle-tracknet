@@ -1,4 +1,4 @@
-"""Writers for trajectory CSVs and rally JSON."""
+"""Readers and writers for trajectory CSVs and rally JSON."""
 
 from __future__ import annotations
 
@@ -33,3 +33,10 @@ def write_rallies_json(path: Path | str, rallies: Sequence[Rally], fps: float | 
     """Write rallies (start/end frame, hit frames and optional times) as JSON."""
     payload = {"fps": fps, "rallies": [r.to_dict(fps) for r in rallies]}
     Path(path).write_text(json.dumps(payload, indent=2))
+
+
+def read_rallies_json(path: Path | str) -> tuple[list[Rally], float | None]:
+    """Read a rally JSON written by :func:`write_rallies_json`; returns ``(rallies, fps)``."""
+    payload = json.loads(Path(path).read_text())
+    rallies = [Rally(int(r["start"]), int(r["end"]), [int(h) for h in r.get("hits", [])]) for r in payload["rallies"]]
+    return rallies, payload.get("fps")

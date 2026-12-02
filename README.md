@@ -11,7 +11,9 @@ A badminton shuttlecock is tiny, often blurred into a streak, and frequently hid
 repository is a clean, from-scratch implementation of the full pipeline I have worked on: a TrackNet-style U-Net
 predicts a heatmap per frame from a short stack of consecutive frames, the heatmaps are decoded into sub-pixel
 positions, the raw track is cleaned with physically motivated gating and gap filling, and the cleaned trajectory is
-turned into **rallies** and **hit moments**.
+turned into **rallies** and **hit moments**. Two tools sit on top of the rally output: a **rally-level evaluator**
+with an error taxonomy and per-error review clips, and a **highlight-reel builder** that cuts every rally out of a
+full match.
 
 It is written to be read: small focused modules, type hints and docstrings throughout, and a test suite that runs
 on CPU in seconds using synthetic data only.
@@ -29,6 +31,9 @@ flowchart LR
     E --> F[Trajectory cleaning<br/>speed/accel gating, gap<br/>interpolation, smoothing]
     F --> G[Rally segmentation<br/>+ hit detection]
     G --> H[Outputs<br/>CSV track, rally JSON,<br/>overlay video]
+    H --> I[Rally evaluation<br/>temporal-IoU matching,<br/>error taxonomy, review clips]
+    GT[GT rallies CSV] --> I
+    H --> J[Highlight reel<br/>padded rally cuts, Rally i/N,<br/>captions, two-view stacking]
 ```
 
 | Stage | Module | What it does |
@@ -40,6 +45,8 @@ flowchart LR
 | Rallies & hits | `shuttletrack/rally.py` | Hysteresis-thresholded activity signal gives rallies; abrupt vertical-velocity reversals give hits. |
 | Training / eval | `train.py`, `evaluate.py`, `shuttletrack/engine.py`, `losses.py`, `metrics.py` | Focal / weighted BCE, AMP, checkpointing, precision/recall/F1 at a pixel tolerance. |
 | Inference | `infer.py`, `shuttletrack/inference.py`, `video.py` | Streams a video, writes CSV + rally JSON, optionally renders an overlay with a trajectory trail. |
+| Rally evaluation | `evaluate_rallies.py`, `shuttletrack/rally_eval.py`, `review.py` | One-to-one temporal-IoU matching against GT rallies, P/R/F1, boundary errors, matched / missed / partial / split / merged taxonomy, review clips per error. |
+| Highlight reels | `make_highlights.py`, `shuttletrack/highlights.py`, `overlay.py` | Cuts each rally with padding, joins them, overlays `Rally i/N` and lower-third captions, optionally stacks a second camera view. |
 
 ## Architecture notes
 
@@ -166,6 +173,67 @@ a frame is a **TP** if the shuttle is predicted and labelled within the toleranc
 resolution), **FP** if it is predicted but absent or too far away, **FN** if it is labelled but not predicted, and **TN**
 otherwise.
 
+## Rally evaluation
+
+Frame-level detection metrics say little about whether rallies come out right, so `evaluate_rallies.py` scores the
+rally JSON from `infer.py` against hand-labelled rallies:
+
+```bash
+python evaluate_rallies.py --gt labels/match_rallies.csv --pred outputs/match_rallies.json \
+    --out-dir results/rallies --video match.mp4 --clip-pad 1.5
+```
+
+Ground truth is a CSV with columns `rally_id,start_frame,end_frame` (inclusive). Predictions are matched one-to-one
+by **temporal IoU** (`--iou 0.5` by default; `--method greedy` takes the best remaining pair, `--method hungarian`
+maximises total IoU and needs SciPy: `pip install -e .[eval]`). The report gives:
+
+* **precision / recall / F1** over rallies and the **mean IoU** of matched pairs;
+* **boundary errors** of matched rallies (predicted minus GT start and end: mean signed, mean / median / max absolute),
+  in frames and, when the frame rate is known, seconds;
+* an **error taxonomy** with exactly one category per GT rally:
+
+| Category | Meaning |
+|---|---|
+| `matched` | one-to-one match with IoU >= threshold |
+| `missed` | no prediction overlaps it at all |
+| `merged` | a prediction covers it and at least one other GT rally (a short break was bridged) |
+| `split` | several predictions lie inside it and together cover most of it (a dropout broke it up) |
+| `partial` | overlapped, but never above the threshold ("part-fired": late start, early stop or shifted) |
+
+Every unmatched prediction is a false positive, labelled `spurious` (touches no GT rally) or `fragment` (left over
+from a split, merge or partial detection). `--cover` (default 0.5) sets the coverage fraction behind `merged` and
+`split`.
+
+It writes `rally_eval.json` and a readable `rally_eval.txt`. With `--video`, it also exports one short clip per
+error to `clips/` with a header such as `RALLY FN | GT rally 16 frames 6707-6819 | best IoU 0.31 (partial)` and a
+timeline bar along the bottom showing GT rallies (green) against predicted rallies (orange) with the current frame
+marked, so each error can be checked by eye without scrubbing through the full match.
+
+## Highlight reels
+
+```bash
+python make_highlights.py --video near.mp4 --rallies outputs/near_rallies.json --out highlights.mp4 \
+    --pre 1.0 --post 1.5 --captions strokes.csv --video2 far.mp4 --layout h
+```
+
+* Each rally is cut with `--pre` / `--post` seconds of padding (clamped to the video; a lead-in never replays frames
+  of the previous cut) and the cuts are joined into one video. `--min-len` skips very short rallies.
+* Every frame is labelled `Rally i/N` (`--no-label` to disable).
+* `--captions` reads a CSV with `start_frame,end_frame,text` in source-video frames (for example stroke labels) and
+  draws the active text as a lower-third caption; overlapping captions are joined.
+* `--video2` stacks a synchronised second camera (e.g. near and far court views) side by side (`--layout h`) or
+  top/bottom (`--layout v`); the second view is resized to match, and `--offset2` corrects a constant frame offset
+  between the two recordings.
+
+From Python:
+
+```python
+from shuttletrack.highlights import load_captions, make_highlights
+
+make_highlights("match.mp4", [(120, 410), (655, 980)], "reel.mp4", pre=25, post=40,
+                captions=load_captions("strokes.csv"))
+```
+
 ## Results
 
 No trained weights are included in this repository and I have not published numbers for this implementation yet,
@@ -182,6 +250,9 @@ so the table below is intentionally empty rather than filled with figures I cann
 | TrackNet (this repo), `seq_len=3` | 512x288 | yes | cleaned | 4 px | – | – | – | – |
 | TrackNet (this repo), `seq_len=8` | 512x288 | yes | cleaned | 4 px | – | – | – | – |
 
+Rally-level results (`evaluate_rallies.py`) need hand-labelled rally boundaries for full matches, which the
+Shuttlecock Trajectory Dataset does not provide (it is already cut into rallies), so none are reported here either.
+
 For reference values from the original methods, see the TrackNetV2 and TrackNetV3 papers below; note that their
 evaluation protocols differ in detail from `evaluate.py`.
 
@@ -191,14 +262,19 @@ evaluation protocols differ in detail from `evaluate.py`.
 python -m pytest -q
 ```
 
-The suite uses synthetic data only (no downloads, no GPU) and finishes in well under a minute on a laptop CPU. It covers:
+The suite uses synthetic data only (no downloads, no GPU) and finishes in about a minute on a laptop CPU. It covers:
 
 * model forward shapes for several configurations, gradient flow and loss sanity;
 * heatmap encode/decode round trip within 1.5 px at 1280x720, coordinate scaling, largest-blob selection, metrics;
 * trajectory cleaning removing injected outliers, filling a short gap, leaving a long gap empty and dropping an isolated false positive;
 * rally segmentation and hit detection on a synthetic match (including an occlusion, a gap merge/split case and a lob apex that must *not* count as a hit);
 * the dataset on a tiny TrackNetV3-layout folder generated in `tmp_path`, including flip augmentation consistency;
-* an end-to-end smoke test that runs `train.py`, `infer.py` and `evaluate.py` with a tiny model.
+* rally evaluation on hand-made intervals: IoU, greedy vs Hungarian matching, every taxonomy category, metric values,
+  report files and review-clip export;
+* highlight reels: padded/clamped frame ranges, caption timing lookup, and reels (single and stacked views) cut from a
+  synthetic video whose frame brightness encodes the frame index, so the exact frames written can be checked;
+* end-to-end smoke tests that run `train.py`, `infer.py`, `evaluate.py`, `evaluate_rallies.py` and
+  `make_highlights.py` on tiny synthetic inputs.
 
 ## Project structure
 
@@ -209,6 +285,10 @@ shuttle-tracknet/
 │   ├── heatmap.py       # Gaussian targets, heatmap decoding, coordinate scaling
 │   ├── postprocess.py   # Trajectory dataclass and cleaning
 │   ├── rally.py         # rally segmentation and hit detection
+│   ├── rally_eval.py    # temporal-IoU rally matching, metrics, error taxonomy
+│   ├── review.py        # per-error review clips with header and timeline
+│   ├── highlights.py    # rally highlight reels, captions, two-view stacking
+│   ├── overlay.py       # header / label / lower-third / timeline drawing
 │   ├── dataset.py       # TrackNet / Shuttlecock Trajectory dataset loader
 │   ├── transforms.py    # shared frame preprocessing and augmentation
 │   ├── losses.py        # focal / weighted BCE heatmap loss
@@ -216,13 +296,15 @@ shuttle-tracknet/
 │   ├── engine.py        # train / validate loops
 │   ├── inference.py     # model building, checkpoint loading, streaming predictor
 │   ├── video.py         # video reading, median background, overlay rendering
-│   ├── io.py            # CSV / JSON writers
+│   ├── io.py            # CSV / JSON readers and writers
 │   └── config.py        # defaults, YAML loading, --set overrides
 ├── configs/default.yaml
 ├── tests/               # pytest, synthetic data only
 ├── train.py
 ├── infer.py
 ├── evaluate.py
+├── evaluate_rallies.py
+├── make_highlights.py
 ├── requirements.txt
 ├── pyproject.toml
 └── LICENSE

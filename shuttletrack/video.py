@@ -54,6 +54,46 @@ def iter_frames(path: Path | str) -> Iterator[np.ndarray]:
         cap.release()
 
 
+class FrameReader:
+    """Random-access reading of frame ranges built on sequential decoding.
+
+    Container seeking is not frame-accurate for every codec, so ranges are read
+    by decoding forward from the current position; a request that starts before
+    the current position reopens the file. Reading ranges in increasing order
+    therefore decodes the video only once.
+    """
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = path
+        self._cap = _open(path)
+        self._pos = 0
+
+    def read_range(self, start: int, end: int) -> Iterator[np.ndarray]:
+        """Yield BGR frames ``start..end`` (inclusive); stops early at the end of the video."""
+        if start < self._pos:
+            self._cap.release()
+            self._cap, self._pos = _open(self.path), 0
+        while self._pos < start:
+            if not self._cap.grab():
+                return
+            self._pos += 1
+        while self._pos <= end:
+            ok, frame = self._cap.read()
+            if not ok:
+                return
+            self._pos += 1
+            yield frame
+
+    def close(self) -> None:
+        self._cap.release()
+
+    def __enter__(self) -> "FrameReader":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
 def video_background(path: Path | str, num_samples: int = 30) -> np.ndarray:
     """Median of ``num_samples`` evenly spaced frames (RGB uint8), an empty-court estimate."""
     info = video_info(path)
@@ -64,7 +104,8 @@ def video_background(path: Path | str, num_samples: int = 30) -> np.ndarray:
     return np.median(np.stack(samples), axis=0).astype(np.uint8)
 
 
-def _writer(path: Path | str, fps: float, size: Size) -> cv2.VideoWriter:
+def open_writer(path: Path | str, fps: float, size: Size) -> cv2.VideoWriter:
+    """Open a ``cv2.VideoWriter`` (MJPG for ``.avi``, mp4v otherwise); raises if it cannot be opened."""
     fourcc = cv2.VideoWriter_fourcc(*("MJPG" if str(path).lower().endswith(".avi") else "mp4v"))
     writer = cv2.VideoWriter(str(path), fourcc, fps, size)
     if not writer.isOpened():
@@ -87,7 +128,7 @@ def render_overlay(
     info = video_info(src)
     rally_of = {f: k for k, r in enumerate(rallies, 1) for f in range(r.start, r.end + 1)}
     hits = sorted(h for r in rallies for h in r.hits)
-    writer = _writer(dst, info.fps, info.size)
+    writer = open_writer(dst, info.fps, info.size)
     try:
         for i, rgb in enumerate(iter_frames(src)):
             frame = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
