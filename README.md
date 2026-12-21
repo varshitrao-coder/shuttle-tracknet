@@ -89,7 +89,7 @@ direction (e.g. some drives and smashes seen from behind); a learned stroke dete
 ## Installation
 
 ```bash
-git clone <this repo> shuttle-tracknet
+git clone https://github.com/varshitrao-coder/shuttle-tracknet.git
 cd shuttle-tracknet
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt                       # or: pip install -e .[dev]
